@@ -328,6 +328,263 @@
     { name: "Sofia Ricci", mail: "s.ricci@groupe-tr.com", role: "Utilisateur", scope: "Italie / Espagne", last: "9 juin 2024" }
   ];
 
+
+  /* ---- Terrain : sites, auditeurs et audits soumis ---- */
+
+  const FIELD_SITES = [
+    { code: "CDG", airport: "Paris Charles de Gaulle", city: "Paris", country: "France", region: "Europe", retailer: "Aelia Duty Free", terminals: ["Terminal 2E", "Terminal 2F", "Terminal 1"] },
+    { code: "ORY", airport: "Paris Orly", city: "Paris", country: "France", region: "Europe", retailer: "Aelia Duty Free", terminals: ["Terminal 3", "Terminal 4"] },
+    { code: "LYS", airport: "Lyon Saint-Exupéry", city: "Lyon", country: "France", region: "Europe", retailer: "Lagardère Travel Retail", terminals: ["Terminal 1", "Terminal 2"] },
+    { code: "MAD", airport: "Madrid Barajas", city: "Madrid", country: "Espagne", region: "Europe", retailer: "Dufry", terminals: ["Terminal 4", "Terminal 1"] },
+    { code: "LHR", airport: "London Heathrow", city: "Londres", country: "Royaume-Uni", region: "Europe", retailer: "World Duty Free", terminals: ["Terminal 5", "Terminal 3"] },
+    { code: "FRA", airport: "Frankfurt Airport", city: "Francfort", country: "Allemagne", region: "Europe", retailer: "Heinemann Duty Free", terminals: ["Terminal 1", "Terminal 2"] }
+  ];
+
+  const FIELD_AUDITORS = ["Sarah Martin", "Lucas Bernard", "Emma Rossi", "Sofia Garcia", "James Wilson"];
+  const CURRENT_AUDITOR = "Sarah Martin";
+
+  const F_TODO = "À réaliser";
+  const F_DRAFT = "Brouillon";
+  const F_PENDING = "En validation";
+  const F_VALID = "Validé";
+  const F_FIX = "Correction demandée";
+  const F_REJECT = "Refusé";
+
+  const FIELD_TONE = {
+    [F_TODO]: "info",
+    [F_DRAFT]: "high",
+    [F_PENDING]: "moderate",
+    "À valider": "moderate",
+    [F_VALID]: "low",
+    [F_FIX]: "critical",
+    [F_REJECT]: "critical"
+  };
+
+  function fieldBadge(status, sm) {
+    return badge(status, FIELD_TONE[status] || "neutral", sm);
+  }
+
+  const TESTER_LABELS = {
+    present: "Testeur présent",
+    working: "Testeur fonctionnel",
+    clean: "Testeur propre"
+  };
+
+  const MERCH_LABELS = {
+    planogram: "Implantation conforme",
+    plv: "Présence PLV",
+    facing: "Facing conforme",
+    price: "Prix affiché"
+  };
+
+  const MERCH_KEYS = Object.keys(MERCH_LABELS);
+
+  /** Score de conformité pondéré, recalculé à chaque modification d'un contrôle. */
+  function scoreOf(c) {
+    let pen = 0;
+    c.products.forEach((p) => {
+      pen += p.stockout ? 5 : p.available ? 0 : 3;
+    });
+    pen += !c.testers.present ? 7 : (c.testers.working ? 0 : 4) + (c.testers.clean ? 0 : 3);
+    MERCH_KEYS.forEach((k) => {
+      if (!c.merch[k]) pen += 5;
+    });
+    return clamp(100 - pen, 12, 100);
+  }
+
+  /** Alertes lisibles déduites des contrôles terrain. */
+  function alertsOf(c) {
+    const out = [];
+    const rup = c.products.filter((p) => p.stockout).length;
+    const unav = c.products.filter((p) => !p.available && !p.stockout).length;
+    const merchKo = MERCH_KEYS.filter((k) => !c.merch[k]).length;
+    if (rup) out.push({ label: `${rup} rupture${rup > 1 ? "s" : ""} détectée${rup > 1 ? "s" : ""}`, tone: "critical", icon: "box" });
+    if (unav) out.push({ label: `${unav} produit${unav > 1 ? "s" : ""} indisponible${unav > 1 ? "s" : ""}`, tone: "high", icon: "tag" });
+    if (!c.testers.present) out.push({ label: "1 testeur manquant", tone: "critical", icon: "droplet" });
+    else {
+      const n = (c.testers.working ? 0 : 1) + (c.testers.clean ? 0 : 1);
+      if (n) out.push({ label: `${n} testeur non conforme`, tone: "high", icon: "droplet" });
+    }
+    if (merchKo) out.push({ label: `${merchKo} non-conformité${merchKo > 1 ? "s" : ""} merchandising`, tone: "high", icon: "layout" });
+    return out;
+  }
+
+  const alertCount = (c) => alertsOf(c).reduce((n, a) => n + parseInt(a.label, 10), 0);
+
+  /** Contrôles simulés, déterministes pour une graine et un niveau de qualité. */
+  function makeControls(seed, quality) {
+    const r = rng(seed * 7717 + 13);
+    const used = [];
+    const products = [];
+    while (products.length < 4) {
+      const p = PRODUCTS[Math.floor(r() * PRODUCTS.length)];
+      if (used.includes(p.label)) continue;
+      used.push(p.label);
+      const available = r() < quality;
+      products.push({
+        label: p.label,
+        cat: p.cat,
+        available,
+        stockout: available ? r() < (1 - quality) * 0.5 : r() < 0.85
+      });
+    }
+    return {
+      products,
+      testers: {
+        present: r() < quality + 0.05,
+        working: r() < quality,
+        clean: r() < quality + 0.12
+      },
+      merch: {
+        planogram: r() < quality,
+        plv: r() < quality + 0.05,
+        facing: r() < quality,
+        price: r() < quality + 0.15
+      }
+    };
+  }
+
+  /** Contrôles préremplis d'une nouvelle visite : 78 % · 2 ruptures · 1 testeur · 1 merchandising. */
+  function defaultControls() {
+    const p = (i) => ({ label: PRODUCTS[i].label, cat: PRODUCTS[i].cat, available: true, stockout: false });
+    const products = [p(0), p(2), p(5), p(10)];
+    products[2] = { ...products[2], available: false, stockout: true };
+    products[3] = { ...products[3], available: false, stockout: true };
+    return {
+      products,
+      testers: { present: false, working: false, clean: false },
+      merch: { planogram: true, plv: true, facing: false, price: true }
+    };
+  }
+
+  const FIELD_COMMENTS = [
+    "Linéaire parfums correctement tenu. Deux références phares absentes depuis la livraison de lundi, réassort annoncé sous 48 h par la responsable de boutique.",
+    "Testeur de la zone premium retiré pour nettoyage et non remis en place. L'équipe a été sensibilisée pendant la visite.",
+    "Implantation modifiée localement pour accueillir une opération concurrente en tête de gondole. PLV de la campagne précédente encore affichée.",
+    "Boutique conforme au guideline. Facing complet, prix affichés et lisibles sur l'ensemble des références auditées.",
+    "Affluence forte au moment de la visite. Photos du linéaire principal prises après réassort partiel."
+  ];
+
+  const FIELD_PHOTO_CAPS = [
+    "Vue d'ensemble du linéaire",
+    "Rupture constatée en linéaire",
+    "Zone testeurs",
+    "Implantation et planogramme",
+    "PLV et signalétique promotionnelle",
+    "Étiquetage prix"
+  ];
+
+  /* Graines des visites terrain : distribution réaliste sur le workflow. */
+  const FIELD_SEED = [
+    { code: "CDG", t: "Terminal 2E", store: "Boutique A12", who: "Sarah Martin", m: 8, d: 2, st: F_TODO, q: 0.8 },
+    { code: "CDG", t: "Terminal 2F", store: "Boutique A27", who: "Sarah Martin", m: 8, d: 2, st: F_TODO, q: 0.82 },
+    { code: "ORY", t: "Terminal 3", store: "Boutique B09", who: "Lucas Bernard", m: 8, d: 3, st: F_TODO, q: 0.8 },
+    { code: "LYS", t: "Terminal 1", store: "Boutique C11", who: "Emma Rossi", m: 8, d: 3, st: F_TODO, q: 0.8 },
+
+    { code: "MAD", t: "Terminal 4", store: "Boutique M09", who: "Sarah Martin", m: 7, d: 29, st: F_DRAFT, q: 0.74 },
+    { code: "LHR", t: "Terminal 3", store: "Boutique L31", who: "James Wilson", m: 7, d: 30, st: F_DRAFT, q: 0.7 },
+
+    { code: "ORY", t: "Terminal 3", store: "Boutique B04", who: "Sarah Martin", m: 7, d: 31, st: F_PENDING, q: 0.6 },
+    { code: "CDG", t: "Terminal 2F", store: "Boutique A31", who: "Lucas Bernard", m: 8, d: 1, st: F_PENDING, q: 0.72 },
+    { code: "LHR", t: "Terminal 5", store: "World Duty Free – Beauty Hall", who: "James Wilson", m: 8, d: 1, st: F_PENDING, q: 0.5 },
+    { code: "MAD", t: "Terminal 4", store: "Boutique M14", who: "Sofia Garcia", m: 8, d: 1, st: F_PENDING, q: 0.8 },
+    { code: "FRA", t: "Terminal 1", store: "Boutique F08", who: "Emma Rossi", m: 7, d: 31, st: F_PENDING, q: 0.44 },
+    { code: "LYS", t: "Terminal 1", store: "Boutique C05", who: "Lucas Bernard", m: 7, d: 30, st: F_PENDING, q: 0.7 },
+    { code: "CDG", t: "Terminal 1", store: "Boutique A03", who: "Emma Rossi", m: 7, d: 30, st: F_PENDING, q: 0.62 },
+    { code: "ORY", t: "Terminal 4", store: "Boutique B12", who: "James Wilson", m: 7, d: 29, st: F_PENDING, q: 0.54 },
+    { code: "MAD", t: "Terminal 1", store: "Boutique M02", who: "Sofia Garcia", m: 7, d: 29, st: F_PENDING, q: 0.76 },
+    { code: "FRA", t: "Terminal 2", store: "Boutique F21", who: "Sarah Martin", m: 7, d: 28, st: F_PENDING, q: 0.66 },
+    { code: "LHR", t: "Terminal 3", store: "Boutique L07", who: "Lucas Bernard", m: 7, d: 28, st: F_PENDING, q: 0.48 },
+    { code: "CDG", t: "Terminal 2E", store: "Boutique A19", who: "Emma Rossi", m: 7, d: 27, st: F_PENDING, q: 0.71 },
+
+    { code: "LHR", t: "Terminal 5", store: "Boutique L22", who: "Sarah Martin", m: 7, d: 26, st: F_FIX, q: 0.6 },
+    { code: "FRA", t: "Terminal 1", store: "Boutique F11", who: "Sofia Garcia", m: 7, d: 26, st: F_FIX, q: 0.55 },
+
+    { code: "LYS", t: "Terminal 1", store: "Boutique C18", who: "Sarah Martin", m: 7, d: 27, st: F_VALID, q: 0.88 },
+    { code: "CDG", t: "Terminal 2F", store: "Boutique A44", who: "Sarah Martin", m: 7, d: 21, st: F_VALID, q: 0.86 },
+    { code: "ORY", t: "Terminal 3", store: "Boutique B22", who: "Sarah Martin", m: 7, d: 20, st: F_VALID, q: 0.87 },
+    { code: "CDG", t: "Terminal 2E", store: "Boutique A08", who: "Lucas Bernard", m: 7, d: 26, st: F_VALID, q: 0.89 },
+    { code: "ORY", t: "Terminal 3", store: "Boutique B01", who: "Emma Rossi", m: 7, d: 25, st: F_VALID, q: 0.85 },
+    { code: "LHR", t: "Terminal 5", store: "Boutique L15", who: "James Wilson", m: 7, d: 25, st: F_VALID, q: 0.9 },
+    { code: "MAD", t: "Terminal 4", store: "Boutique M22", who: "Sofia Garcia", m: 7, d: 24, st: F_VALID, q: 0.84 },
+
+    { code: "FRA", t: "Terminal 2", store: "Boutique F03", who: "James Wilson", m: 7, d: 24, st: F_REJECT, q: 0.45 }
+  ];
+
+  function fieldPhotos(fa, n) {
+    const base = parseInt(String(fa.id).replace(/\D/g, ""), 10) || 1;
+    const count = n != null ? n : 6;
+    return Array.from({ length: count }, (_, i) => ({
+      cap: FIELD_PHOTO_CAPS[i % FIELD_PHOTO_CAPS.length],
+      time: `${String(9 + Math.floor(i / 3)).padStart(2, "0")}:${String(12 + i * 3).padStart(2, "0")}`,
+      loc: `${fa.airportName} · ${fa.terminal}`,
+      seed: base * 29 + i * 7,
+      idx: i
+    }));
+  }
+
+  function buildFieldAudits() {
+    return FIELD_SEED.map((s, i) => {
+      const site = FIELD_SITES.find((x) => x.code === s.code);
+      const controls = s.st === F_TODO ? defaultControls() : makeControls(i + 3, s.q);
+      const submitted = s.st !== F_TODO && s.st !== F_DRAFT;
+      const date = new Date(2026, s.m, s.d, 9 + (i % 7), (i * 13) % 60);
+      const fa = {
+        id: "VFY-" + (2040 + i),
+        date,
+        region: site.region,
+        country: site.country,
+        retailer: site.retailer,
+        code: site.code,
+        airportName: site.airport,
+        terminal: s.t,
+        store: s.store,
+        auditor: s.who,
+        status: s.st,
+        controls,
+        comment: s.st === F_TODO ? "" : FIELD_COMMENTS[i % FIELD_COMMENTS.length],
+        photoCount: s.st === F_TODO ? 0 : s.st === F_DRAFT ? 3 : 6,
+        reviewComment: s.st === F_FIX ? "Merci de compléter la photographie du linéaire principal et de préciser la date annoncée de réassort." : "",
+        rejectReason: s.st === F_REJECT ? "Photographies illisibles et contrôles testeurs non renseignés." : "",
+        history: []
+      };
+      fa.history.push({ label: "Audit créé", by: s.who, at: `${fmtDate(date)} – ${fmtTime(date)}`, tone: "neutral" });
+      if (submitted) fa.history.push({ label: "Audit soumis à VISIT FOR YOU", by: s.who, at: `${fmtDate(date)} – ${fmtTime(new Date(date.getTime() + 5400000))}`, tone: "info" });
+      if (s.st === F_VALID) fa.history.push({ label: "Audit validé et publié sur la plateforme client", by: "VISIT FOR YOU", at: `${fmtDate(new Date(date.getTime() + 86400000))} – 10:05`, tone: "ok" });
+      if (s.st === F_FIX) fa.history.push({ label: "Correction demandée à l'auditeur", by: "VISIT FOR YOU", at: `${fmtDate(new Date(date.getTime() + 86400000))} – 09:20`, tone: "warn" });
+      if (s.st === F_REJECT) fa.history.push({ label: "Audit refusé", by: "VISIT FOR YOU", at: `${fmtDate(new Date(date.getTime() + 86400000))} – 11:40`, tone: "bad" });
+      return fa;
+    });
+  }
+
+  const FIELD_AUDITS = buildFieldAudits();
+
+  const fieldById = (id) => FIELD_AUDITS.find((f) => f.id === id);
+  const byStatus = (st) => FIELD_AUDITS.filter((f) => f.status === st);
+  const pendingCount = () => byStatus(F_PENDING).length;
+
+  const WF_STEPS = ["Brouillon", "Soumis", "Validation VISIT FOR YOU", "Publié au client"];
+
+  function wfActive(status) {
+    if (status === F_VALID) return 3;
+    if (status === F_PENDING || status === F_FIX || status === F_REJECT) return 2;
+    return 0;
+  }
+
+  function workflowSteps(status) {
+    const active = wfActive(status);
+    const tone = status === F_FIX ? " steps--fix" : status === F_REJECT ? " steps--reject" : "";
+    return `<div class="steps steps--wf${tone}">
+      ${WF_STEPS.map((s, i) => {
+        const cls = i < active ? "is-done" : i === active ? "is-active" : "";
+        return `<span class="step ${cls}">
+            <span class="step__num">${i < active ? "✓" : i + 1}</span>
+            <span class="step__label">${esc(s)}</span>
+          </span>${i < WF_STEPS.length - 1 ? `<span class="step__line${i < active ? " is-done" : ""}"></span>` : ""}`;
+      }).join("")}
+    </div>`;
+  }
+
   /* ======================================================================
      2. État applicatif
      ====================================================================== */
@@ -351,6 +608,9 @@
     auditId: null,
     netPath: ["Europe", "France", "CDG"],
     settingsTab: "users",
+    valTab: "À valider",
+    fieldId: null,
+    form: null,
     openAcc: new Set(["Stock"]),
     lightbox: { open: false, idx: 0 }
   };
@@ -372,13 +632,30 @@
   const NEUTRAL = ["Tous", "Toutes", "30 derniers jours"];
   const isSet = (v) => !NEUTRAL.includes(v);
 
-  const NAV = [
-    { id: "dashboard", label: "Tableau de bord", icon: "grid" },
-    { id: "network", label: "Réseau", icon: "network" },
-    { id: "audits", label: "Audits", icon: "clipboard", badge: "23" },
-    { id: "media", label: "Médias", icon: "image" },
-    { id: "imports", label: "Import & Exports", icon: "exchange" },
-    { id: "settings", label: "Paramètres", icon: "settings" }
+  const NAV_GROUPS = [
+    {
+      label: "Pilotage",
+      items: [
+        { id: "dashboard", label: "Tableau de bord", icon: "grid" },
+        { id: "network", label: "Réseau", icon: "network" },
+        { id: "audits", label: "Audits", icon: "clipboard", badge: "23" }
+      ]
+    },
+    {
+      label: "Terrain",
+      items: [
+        { id: "auditor", label: "Auditeurs", icon: "users" },
+        { id: "validation", label: "Validation des audits", icon: "shield", badge: "pending" }
+      ]
+    },
+    {
+      label: "Données",
+      items: [
+        { id: "media", label: "Médias", icon: "image" },
+        { id: "imports", label: "Import & Exports", icon: "exchange" },
+        { id: "settings", label: "Paramètres", icon: "settings" }
+      ]
+    }
   ];
 
   /* ======================================================================
@@ -742,7 +1019,16 @@
         <button class="btn btn--sm btn--ghost" data-action="reset-dash">${ic("refresh")}Réinitialiser</button>
       </div>
 
-      <div class="grid grid--kpi">${dashboardKpis()}</div>
+      <div class="callout callout--gold mt-18">
+        <span class="callout__ico">${ic("inbox")}</span>
+        <span class="callout__body">
+          <b>${pendingCount()} audit${pendingCount() > 1 ? "s" : ""} en attente de validation</b>
+          <span>Soumis par les auditeurs terrain, à contrôler par VISIT FOR YOU avant publication.</span>
+        </span>
+        <button class="btn btn--sm btn--primary" data-action="go" data-page="validation">${ic("shield")}Voir les audits</button>
+      </div>
+
+      <div class="grid grid--kpi mt-18">${dashboardKpis()}</div>
 
       <div class="grid grid--charts mt-18">
         ${panel("Évolution de la conformité", lineChart(COMPLIANCE_SERIES, {
@@ -853,7 +1139,34 @@
           actions: `<span class="badge badge--critical">3 non traitées</span>`
         })}
       </div>
+
+      ${panel("Audits terrain publiés", `
+        <div class="panel__body panel__body--flush">
+          ${published().length ? published().slice(0, 6).map((f) => `<button type="button" class="list-row" data-action="open-review" data-id="${f.id}">
+            <span class="list-row__code">${f.code}</span>
+            <span class="list-row__main">
+              <b>${esc(f.airportName)} — ${esc(f.store)}</b>
+              <span>${esc(f.auditor)} · ${fmtShort(f.date)} · ${esc(f.terminal)}</span>
+            </span>
+            ${f.publishedAt ? `<span class="badge badge--gold badge--sm">Nouveau</span>` : ""}
+            ${scoreCell(scoreOf(f.controls))}
+            ${badge("Validé", "low", true)}
+            ${ic("chevron-right", "icon icon--sm list-row__chev")}
+          </button>`).join("")
+          : `<div class="empty"><span class="empty__ico">${ic("shield", "icon icon--lg")}</span>
+              <b>Aucun audit terrain publié</b>
+              <span>Les audits validés par VISIT FOR YOU apparaissent ici.</span></div>`}
+        </div>`, {
+        sub: "Validés par VISIT FOR YOU et visibles par le client",
+        actions: `<button class="link-btn" data-action="go" data-page="validation">Espace de validation ${ic("arrow-right", "icon icon--sm")}</button>`,
+        style: "margin-top:18px"
+      })}
     </div>`;
+  }
+
+  /** Audits terrain validés, les plus récemment publiés en tête. */
+  function published() {
+    return byStatus(F_VALID).slice().sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0) || b.date - a.date);
   }
 
   /* ======================================================================
@@ -1802,6 +2115,729 @@
   }
 
   /* ======================================================================
+     12 bis. ÉCRANS TERRAIN — Espace auditeur & validation VISIT FOR YOU
+     ====================================================================== */
+
+  function cloneControls(c) {
+    return {
+      products: c.products.map((p) => ({ ...p })),
+      testers: { ...c.testers },
+      merch: { ...c.merch }
+    };
+  }
+
+  function dateInputValue(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function fmtShort(d) {
+    return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+  }
+
+  /* ---- Espace auditeur ---- */
+
+  function auditorKpis() {
+    const mine = FIELD_AUDITS.filter((f) => f.auditor === CURRENT_AUDITOR);
+    const n = (st) => mine.filter((f) => f.status === st).length;
+    return [
+      {
+        name: "Audits à réaliser", value: String(n(F_TODO)), icon: "clipboard",
+        color: "var(--blue)", soft: "var(--blue-50)",
+        delta: "2", deltaUp: true, deltaTone: "neutral",
+        tip: "Missions planifiées et non encore renseignées sur votre périmètre.",
+        spark: [1, 2, 2, 3, 2, 2, 3, 2]
+      },
+      {
+        name: "Brouillons", value: String(n(F_DRAFT)), icon: "file",
+        color: "var(--gold)", soft: "var(--gold-50)",
+        delta: "1", deltaUp: false, deltaTone: "neutral",
+        tip: "Audits commencés et enregistrés, non encore soumis à VISIT FOR YOU.",
+        spark: [2, 1, 2, 1, 1, 2, 1, 1]
+      },
+      {
+        name: "En attente de validation", value: String(n(F_PENDING)), icon: "history",
+        color: "#d99a32", soft: "var(--amber-50)",
+        delta: "2", deltaUp: true, deltaTone: "neutral",
+        tip: "Audits soumis, en cours de contrôle par les équipes VISIT FOR YOU.",
+        spark: [1, 1, 2, 2, 3, 2, 2, 2]
+      },
+      {
+        name: "Audits validés", value: String(n(F_VALID)), icon: "shield",
+        color: "var(--green)", soft: "var(--green-50)",
+        delta: "3", deltaUp: true, deltaTone: "good",
+        tip: "Audits contrôlés et publiés sur la plateforme du client.",
+        spark: [0, 1, 1, 2, 2, 3, 3, 3]
+      }
+    ].map(kpiCard).join("");
+  }
+
+  function missionRow(f) {
+    const st = alertsOf(f.controls);
+    const score = scoreOf(f.controls);
+    const fresh = f.status === F_TODO;
+    return `<tr data-action="open-mission" data-id="${f.id}">
+      <td class="cell-strong">${esc(f.store)}<span class="cell-sub">${esc(f.retailer)}</span></td>
+      <td class="cell-strong nowrap">${esc(f.airportName)}<span class="cell-sub">${f.code} · ${esc(f.terminal)}</span></td>
+      <td class="nowrap">${fmtShort(f.date)}</td>
+      <td class="nowrap">${fresh ? `<span class="cell-muted">—</span>` : scoreBadge(score)}</td>
+      <td class="num">${fresh ? `<span class="cell-muted">—</span>` : st.length ? `<span class="alert-count">${alertCount(f.controls)}</span>` : `<span class="cell-muted">0</span>`}</td>
+      <td>${fieldBadge(f.status, true)}</td>
+      <td class="col-action">
+        <button class="btn btn--sm" data-action="open-mission" data-id="${f.id}">
+          ${ic(f.status === F_TODO || f.status === F_DRAFT || f.status === F_FIX ? "clipboard" : "eye")}${f.status === F_TODO ? "Réaliser" : f.status === F_DRAFT || f.status === F_FIX ? "Compléter" : "Consulter"}
+        </button>
+      </td>
+    </tr>`;
+  }
+
+  function pageAuditor() {
+    const mine = FIELD_AUDITS.filter((f) => f.auditor === CURRENT_AUDITOR);
+    const order = [F_TODO, F_FIX, F_DRAFT, F_PENDING, F_VALID, F_REJECT];
+    const rows = mine.slice().sort((a, b) => {
+      const d = order.indexOf(a.status) - order.indexOf(b.status);
+      return d !== 0 ? d : b.date - a.date;
+    });
+    const fix = mine.filter((f) => f.status === F_FIX);
+
+    return `<div class="page">
+      <div class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-title">Espace auditeur</h1>
+          <p class="page-sub">Mes audits et visites terrain.</p>
+        </div>
+        <div class="page-head__actions">
+          <button class="btn btn--sm" data-action="toast" data-msg="Planning synchronisé|Vos missions sont mises à jour chaque matin à 06:00.">${ic("calendar")}Mon planning</button>
+          <button class="btn btn--sm btn--primary" data-action="new-audit">${ic("clipboard")}Nouvel audit</button>
+        </div>
+      </div>
+
+      <div class="meta-strip">
+        <div class="meta-cell">
+          <div class="meta-cell__label">Auditeur connecté</div>
+          <div class="meta-cell__value"><span class="avatar avatar--sm avatar--gold">${initials(CURRENT_AUDITOR)}</span>${esc(CURRENT_AUDITOR)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Périmètre</div>
+          <div class="meta-cell__value">${ic("globe", "icon icon--sm")}France · Espagne · Royaume-Uni</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Campagne</div>
+          <div class="meta-cell__value">${ic("target", "icon icon--sm")}Campagne Q3 2026 – Parfums &amp; Cosmétiques</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Missions du jour</div>
+          <div class="meta-cell__value">${ic("plane", "icon icon--sm")}2 visites – Paris CDG</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Contrôle qualité</div>
+          <div class="meta-cell__value">${ic("shield", "icon icon--sm")}VISIT FOR YOU</div>
+        </div>
+      </div>
+
+      <div class="grid grid--kpi">${auditorKpis()}</div>
+
+      ${fix.length ? `<div class="callout callout--warn mt-18">
+        <span class="callout__ico">${ic("alert")}</span>
+        <span class="callout__body">
+          <b>${fix.length} audit${fix.length > 1 ? "s" : ""} à corriger</b>
+          <span>${esc(fix[0].reviewComment)}</span>
+        </span>
+        <button class="btn btn--sm btn--primary" data-action="open-mission" data-id="${fix[0].id}">${ic("clipboard")}Corriger l'audit</button>
+      </div>` : ""}
+
+      <section class="panel mt-18">
+        <header class="panel__head">
+          <div>
+            <div class="panel__title">Mes missions (${rows.length})</div>
+            <div class="panel__sub">Cliquez sur une mission pour ouvrir le formulaire d'audit</div>
+          </div>
+          <div class="panel__actions">
+            <span class="badge badge--info">${mine.filter((f) => f.status === F_TODO).length} à réaliser</span>
+            <button class="btn btn--sm" data-action="export" data-fmt="Planning">${ic("download")}Exporter le planning</button>
+          </div>
+        </header>
+        <div class="panel__body panel__body--flush tbl-scroll">
+          <table class="tbl tbl--clickable">
+            <thead><tr>
+              <th>Magasin</th><th>Aéroport</th><th>Date de visite</th>
+              <th>Score</th><th class="num">Alertes</th><th>Statut</th><th class="col-action">Action</th>
+            </tr></thead>
+            <tbody>${rows.map(missionRow).join("")}</tbody>
+          </table>
+        </div>
+        <div class="panel__foot" style="display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-500)">
+          ${ic("info", "icon icon--sm")}Les audits soumis sont contrôlés par VISIT FOR YOU avant publication sur la plateforme client.
+          <button class="link-btn" style="margin-left:auto" data-action="go" data-page="validation">Suivre la validation ${ic("arrow-right", "icon icon--sm")}</button>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  /* ---- Formulaire d'audit ---- */
+
+  function seg(path, value, opts) {
+    return `<span class="seg" data-seg="${esc(path)}">
+      ${opts.map((o) => `<button type="button" class="seg__opt${o.v === value ? " is-on" : ""}" data-tone="${o.tone}"
+        data-action="seg" data-path="${esc(path)}" data-v="${o.v ? "1" : "0"}">${esc(o.label)}</button>`).join("")}
+    </span>`;
+  }
+
+  const YESNO = [{ v: true, label: "Oui", tone: "ok" }, { v: false, label: "Non", tone: "ko" }];
+  const NOYES = [{ v: false, label: "Non", tone: "ok" }, { v: true, label: "Oui", tone: "ko" }];
+
+  function setControlPath(controls, path, val) {
+    const parts = path.split(".");
+    if (parts[0] === "products") controls.products[parseInt(parts[1], 10)][parts[2]] = val;
+    else controls[parts[0]][parts[1]] = val;
+  }
+
+  function formSummaryBody() {
+    const f = state.form;
+    const c = f.controls;
+    const score = scoreOf(c);
+    const alerts = alertsOf(c);
+    const total = alertCount(c);
+    return `<div class="form-summary">
+      <div class="form-summary__ring">${ring(score, 118, 10)}</div>
+      <div class="form-summary__label">Score de conformité</div>
+      <div class="form-summary__hint">Recalculé automatiquement à chaque contrôle renseigné.</div>
+      <div class="form-summary__alerts">
+        ${alerts.length
+          ? alerts.map((a) => `<span class="alert-line alert-line--${a.tone}">${ic(a.icon, "icon icon--sm")}${esc(a.label)}</span>`).join("")
+          : `<span class="alert-line alert-line--ok">${ic("check", "icon icon--sm")}Aucune anomalie détectée</span>`}
+      </div>
+      <div class="form-summary__foot">
+        <span><b>${total}</b> alerte${total > 1 ? "s" : ""}</span>
+        <span><b>${f.photos.length}</b> photo${f.photos.length > 1 ? "s" : ""}</span>
+        <span><b>${c.products.length}</b> produits</span>
+      </div>
+    </div>`;
+  }
+
+  function photoTiles() {
+    const f = state.form;
+    if (!f.photos.length) return "";
+    return `<div class="photo-grid">
+      ${f.photos.map((p, i) => `<div class="photo-tile">
+        <button type="button" class="photo-tile__img" data-action="lightbox-form" data-idx="${i}" aria-label="Agrandir ${esc(p.cap)}">
+          ${sceneSvg(p.seed, { gapRow: i % 3 === 0 ? 1 : null, alt: p.cap })}
+          <span class="photo-tile__zoom">${ic("zoom", "icon icon--sm")}</span>
+        </button>
+        <div class="photo-tile__cap"><b>${esc(p.cap)}</b><span>IMG_${String(4120 + i)}.jpg · ${esc(p.time)}</span></div>
+        <button type="button" class="photo-tile__x" data-action="del-photo" data-idx="${i}" aria-label="Retirer la photo">${ic("x", "icon icon--sm")}</button>
+      </div>`).join("")}
+    </div>`;
+  }
+
+  function pageAuditorForm() {
+    const f = state.form;
+    const c = f.controls;
+    const site = FIELD_SITES.find((s) => s.code === f.code) || FIELD_SITES[0];
+    const isNew = f.status === F_TODO;
+
+    const sel = (key, value, options) => `<select class="sel" data-form="${key}">
+      ${options.map((o) => `<option value="${esc(o)}"${o === value ? " selected" : ""}>${esc(o)}</option>`).join("")}
+    </select>`;
+
+    const field = (label, control) => `<div class="field">
+      <label class="field__label">${esc(label)}</label>${control}
+    </div>`;
+
+    const ctrlRow = (label, sub, control) => `<div class="ctrl-row">
+      <span class="ctrl-row__name"><b>${esc(label)}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</span>
+      <span class="ctrl-row__seg">${control}</span>
+    </div>`;
+
+    return `<div class="page">
+      <nav class="breadcrumb" aria-label="Fil d'ariane">
+        <button data-action="go" data-page="auditor">Espace auditeur</button>
+        ${ic("chevron-right")}
+        <button data-action="go" data-page="auditor">Mes missions</button>
+        ${ic("chevron-right")}
+        <b>${esc(isNew ? "Nouvel audit" : f.store)}</b>
+      </nav>
+
+      <div class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-title">${isNew ? "Nouvel audit" : "Audit – " + esc(f.store)}</h1>
+          <p class="page-sub">${esc(f.airportName)} (${f.code}) · ${esc(f.terminal)} · Référence ${esc(f.id)}</p>
+        </div>
+        <div class="page-head__actions">
+          ${fieldBadge(f.status)}
+          <button class="btn btn--sm" data-action="go" data-page="auditor">${ic("chevron-left")}Retour aux missions</button>
+        </div>
+      </div>
+
+      <section class="panel">
+        <div class="panel__body panel__body--wf">${workflowSteps(f.status)}</div>
+      </section>
+
+      <div class="grid grid--form mt-18">
+        <div class="form-col">
+          ${panel("Informations générales", `
+            <div class="panel__body">
+              <div class="form-grid">
+                ${field("Région", sel("region", f.region, [...new Set(FIELD_SITES.map((s) => s.region))]))}
+                ${field("Pays", sel("country", f.country, [...new Set(FIELD_SITES.map((s) => s.country))]))}
+                ${field("Enseigne", sel("retailer", f.retailer, [...new Set(FIELD_SITES.map((s) => s.retailer))]))}
+                ${field("Aéroport", `<select class="sel" data-form="code">
+                  ${FIELD_SITES.map((s) => `<option value="${s.code}"${s.code === f.code ? " selected" : ""}>${esc(s.airport)} (${s.code})</option>`).join("")}
+                </select>`)}
+                ${field("Terminal", sel("terminal", f.terminal, site.terminals))}
+                ${field("Magasin", `<input class="inp" type="text" data-form="store" value="${esc(f.store)}" />`)}
+                ${field("Date de visite", `<input class="inp" type="date" data-form="date" value="${dateInputValue(f.date)}" />`)}
+                ${field("Auditeur", sel("auditor", f.auditor, FIELD_AUDITORS))}
+              </div>
+            </div>`, { sub: "Contexte de la visite terrain" })}
+
+          ${panel("Disponibilité produit", `
+            <div class="panel__body panel__body--flush">
+              <div class="ctrl-head">
+                <span>Produit</span><span>Disponible</span><span>Rupture de stock</span>
+              </div>
+              ${c.products.map((p, i) => `<div class="prod-row">
+                <span class="prod-row__name"><b>${esc(p.label)}</b><span>${esc(p.cat)}</span></span>
+                <span class="prod-row__seg">${seg(`products.${i}.available`, p.available, YESNO)}</span>
+                <span class="prod-row__seg">${seg(`products.${i}.stockout`, p.stockout, NOYES)}</span>
+              </div>`).join("")}
+            </div>
+            <div class="panel__foot" style="font-size:12px;color:var(--ink-500);display:flex;align-items:center;gap:8px">
+              ${ic("info", "icon icon--sm")}Références issues du plan de collecte de la campagne Q3 2026.
+            </div>`, { sub: "Références suivies sur le linéaire" })}
+
+          ${panel("Testeurs", `
+            <div class="panel__body panel__body--flush">
+              ${Object.keys(TESTER_LABELS).map((k) => ctrlRow(
+                TESTER_LABELS[k],
+                k === "present" ? "Présence sur le linéaire" : k === "working" ? "Vaporisateur en état de marche" : "Propreté et étiquetage",
+                seg("testers." + k, c.testers[k], YESNO)
+              )).join("")}
+            </div>`, { sub: "Contrôle de la zone testeurs" })}
+
+          ${panel("Merchandising", `
+            <div class="panel__body panel__body--flush">
+              ${MERCH_KEYS.map((k) => ctrlRow(
+                MERCH_LABELS[k],
+                k === "planogram" ? "Respect du planogramme marque" : k === "plv" ? "PLV de la campagne en cours" : k === "facing" ? "Nombre de facings conforme" : "Prix affiché et lisible",
+                seg("merch." + k, c.merch[k], YESNO)
+              )).join("")}
+            </div>`, { sub: "Conformité de l'implantation" })}
+
+          ${panel("Commentaires de l'auditeur", `
+            <div class="panel__body">
+              <textarea class="txa" id="formComment" data-form="comment" rows="4"
+                placeholder="Décrivez le contexte de la visite, les échanges avec l'équipe en boutique et les points d'attention.">${esc(f.comment)}</textarea>
+            </div>`, { sub: "Visible par VISIT FOR YOU et par le client après validation" })}
+
+          ${panel(`Photographies (${f.photos.length})`, `
+            <div class="panel__body">
+              <div class="dropzone dropzone--photos" id="photoZone">
+                <div class="dropzone__idle">
+                  <span class="dropzone__ico">${ic("image")}</span>
+                  <div class="dropzone__title">Ajouter les photographies de l'audit</div>
+                  <div class="dropzone__sub">Glissez-déposez vos clichés ici ou sélectionnez-les depuis votre appareil</div>
+                  <div class="dropzone__formats">
+                    <span class="fmt">JPG</span><span class="fmt">PNG</span><span class="fmt">HEIC</span>
+                  </div>
+                  <div class="dropzone__actions">
+                    <button class="btn btn--sm" data-action="add-photos" data-n="3">${ic("upload")}Ajouter 3 photos</button>
+                    <button class="btn btn--sm" data-action="add-photos" data-n="1">${ic("image")}Ajouter une photo</button>
+                  </div>
+                </div>
+              </div>
+              ${photoTiles()}
+            </div>`, {
+            sub: "Preuves horodatées et géolocalisées",
+            actions: f.photos.length ? `<button class="btn btn--sm btn--ghost" data-action="clear-photos">${ic("x")}Tout retirer</button>` : ""
+          })}
+        </div>
+
+        <div class="form-side">
+          <section class="panel panel--sticky">
+            <header class="panel__head">
+              <div>
+                <div class="panel__title">Synthèse de l'audit</div>
+                <div class="panel__sub">Calcul automatique</div>
+              </div>
+            </header>
+            <div class="panel__body" id="formSummary">${formSummaryBody()}</div>
+            <div class="panel__foot form-actions">
+              <button class="btn btn--sm" data-action="save-draft">${ic("save")}Enregistrer comme brouillon</button>
+              <button class="btn btn--sm btn--primary" data-action="submit-audit">${ic("check")}Soumettre l'audit</button>
+            </div>
+          </section>
+
+          ${f.status === F_FIX ? panel("Retour VISIT FOR YOU", `
+            <div class="panel__body">
+              <div class="comment-box comment-box--warn">
+                <div class="comment-box__head">
+                  <span class="avatar avatar--sm">VF</span>
+                  <b>VISIT FOR YOU</b>
+                  <span>Correction demandée</span>
+                </div>
+                <p>« ${esc(fieldById(f.id) ? fieldById(f.id).reviewComment : "")} »</p>
+              </div>
+            </div>`, { sub: "À traiter avant nouvelle soumission" }) : ""}
+
+          ${panel("Aide à la saisie", `
+            <div class="panel__body panel__body--flush">
+              ${[
+                ["Photographier chaque anomalie", "Une photo par rupture, testeur et non-conformité constatés."],
+                ["Renseigner tous les contrôles", "Un contrôle non renseigné est considéré comme non conforme."],
+                ["Soumettre le jour de la visite", "Les audits soumis sous 24 h sont traités en priorité."]
+              ].map(([t, s]) => `<div class="help-row">
+                <span class="help-row__ico">${ic("info", "icon icon--sm")}</span>
+                <span class="help-row__body"><b>${esc(t)}</b><span>${esc(s)}</span></span>
+              </div>`).join("")}
+            </div>`, { sub: "Bonnes pratiques terrain" })}
+        </div>
+      </div>
+
+      <div class="form-bar">
+        <span class="form-bar__info">${ic("info", "icon icon--sm")}Audit ${esc(f.id)} · ${esc(f.store)} · ${fmtShort(f.date)}</span>
+        <button class="btn btn--sm" data-action="save-draft">${ic("save")}Enregistrer comme brouillon</button>
+        <button class="btn btn--sm btn--primary" data-action="submit-audit">${ic("check")}Soumettre l'audit</button>
+      </div>
+    </div>`;
+  }
+
+  /* ---- Validation VISIT FOR YOU ---- */
+
+  const VAL_TABS = ["À valider", "Correction demandée", "Validés", "Refusés", "Tous"];
+
+  function valRows() {
+    const t = state.valTab;
+    const map = {
+      "À valider": [F_PENDING],
+      "Correction demandée": [F_FIX],
+      "Validés": [F_VALID],
+      "Refusés": [F_REJECT],
+      "Tous": [F_PENDING, F_FIX, F_VALID, F_REJECT]
+    };
+    const keep = map[t] || map["Tous"];
+    return FIELD_AUDITS.filter((f) => keep.includes(f.status)).sort((a, b) => b.date - a.date);
+  }
+
+  function validationKpis() {
+    const pending = byStatus(F_PENDING).length;
+    const fix = byStatus(F_FIX).length;
+    const valid = byStatus(F_VALID).length;
+    const rej = byStatus(F_REJECT).length;
+    const rate = valid + fix + rej ? Math.round((valid / (valid + fix + rej)) * 100) : 0;
+    return [
+      {
+        name: "Audits à valider", value: String(pending), icon: "inbox",
+        color: "#d99a32", soft: "var(--amber-50)",
+        delta: "3", deltaUp: true, deltaTone: "neutral",
+        tip: "Audits soumis par les auditeurs et en attente de contrôle VISIT FOR YOU.",
+        spark: [6, 8, 9, 11, 10, 12, 11, 12]
+      },
+      {
+        name: "Corrections demandées", value: String(fix), icon: "refresh",
+        color: "var(--red)", soft: "var(--red-50)",
+        delta: "1", deltaUp: false, deltaTone: "bad",
+        tip: "Audits renvoyés à l'auditeur pour complément avant publication.",
+        spark: [3, 2, 3, 2, 2, 1, 2, 2]
+      },
+      {
+        name: "Validés cette semaine", value: String(valid), icon: "shield",
+        color: "var(--green)", soft: "var(--green-50)",
+        delta: "4", deltaUp: true, deltaTone: "good",
+        tip: "Audits contrôlés, validés et publiés sur la plateforme du client.",
+        spark: [2, 3, 4, 4, 5, 6, 6, 7]
+      },
+      {
+        name: "Taux de validation", value: `${rate}<sup>%</sup>`, icon: "target",
+        color: "var(--gold)", soft: "var(--gold-50)",
+        delta: "2,4 pts", deltaUp: true, deltaTone: "good",
+        tip: "Part des audits contrôlés validés du premier coup, sans correction ni refus.",
+        spark: [64, 68, 70, 72, 71, 74, 76, 78]
+      }
+    ].map(kpiCard).join("");
+  }
+
+  function pageValidation() {
+    const rows = valRows();
+    return `<div class="page">
+      <div class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-title">Validation des audits</h1>
+          <p class="page-sub">Contrôle qualité VISIT FOR YOU avant publication sur la plateforme client.</p>
+        </div>
+        <div class="page-head__actions">
+          <span class="badge badge--gold">${ic("shield", "icon icon--sm")}Espace VISIT FOR YOU</span>
+          <button class="btn btn--sm" data-action="export" data-fmt="Suivi des validations">${ic("download")}Exporter le suivi</button>
+        </div>
+      </div>
+
+      <div class="grid grid--kpi">${validationKpis()}</div>
+
+      <section class="panel mt-18">
+        <header class="panel__head">
+          <div>
+            <div class="panel__title">${rows.length} audit${rows.length > 1 ? "s" : ""} — ${esc(state.valTab)}</div>
+            <div class="panel__sub">Cliquez sur une ligne pour ouvrir la fiche de contrôle</div>
+          </div>
+          <div class="panel__actions">
+            <div class="tabs tabs--inline">
+              ${VAL_TABS.map((t) => `<button class="tab${state.valTab === t ? " is-active" : ""}" data-action="val-tab" data-tab="${esc(t)}">${esc(t)}</button>`).join("")}
+            </div>
+          </div>
+        </header>
+        <div class="panel__body panel__body--flush tbl-scroll">
+          <table class="tbl tbl--clickable">
+            <thead><tr>
+              <th>Audit</th><th>Magasin</th><th>Auditeur</th><th>Date</th>
+              <th>Score</th><th class="num">Alertes</th><th>Statut</th><th class="col-action">Action</th>
+            </tr></thead>
+            <tbody>
+              ${rows.length ? rows.map((f) => {
+                const n = alertCount(f.controls);
+                return `<tr data-action="open-review" data-id="${f.id}">
+                  <td class="cell-strong nowrap">${esc(f.id)}<span class="cell-sub">${esc(f.retailer)}</span></td>
+                  <td class="cell-strong">${esc(f.airportName)} / ${esc(f.store)}<span class="cell-sub">${f.code} · ${esc(f.terminal)}</span></td>
+                  <td class="nowrap"><span class="who"><span class="avatar avatar--sm">${initials(f.auditor)}</span>${esc(f.auditor)}</span></td>
+                  <td class="nowrap">${fmtShort(f.date)}</td>
+                  <td class="nowrap">${scoreBadge(scoreOf(f.controls))}</td>
+                  <td class="num">${n ? `<span class="alert-count">${n}</span>` : `<span class="cell-muted">0</span>`}</td>
+                  <td>${fieldBadge(f.status === F_PENDING ? "À valider" : f.status, true)}</td>
+                  <td class="col-action"><button class="btn btn--sm" data-action="open-review" data-id="${f.id}">${ic("eye")}Contrôler</button></td>
+                </tr>`;
+              }).join("")
+              : `<tr><td colspan="8">
+                  <div class="empty">
+                    <span class="empty__ico">${ic("inbox", "icon icon--lg")}</span>
+                    <b>Aucun audit dans cette file</b>
+                    <span>Les audits soumis par les auditeurs terrain apparaîtront ici.</span>
+                  </div></td></tr>`}
+            </tbody>
+          </table>
+        </div>
+        <div class="panel__foot" style="display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-500)">
+          ${ic("info", "icon icon--sm")}Un audit validé est immédiatement publié sur la plateforme du client et alimente les tableaux de bord.
+        </div>
+      </section>
+    </div>`;
+  }
+
+  /* ---- Fiche de contrôle d'un audit ---- */
+
+  const HIST_TONE = { ok: "var(--green)", info: "var(--blue)", warn: "#e0821f", bad: "var(--red)", neutral: "var(--ink-400)" };
+
+  function pageReview() {
+    const f = fieldById(state.fieldId) || byStatus(F_PENDING)[0] || FIELD_AUDITS[0];
+    state.fieldId = f.id;
+    const c = f.controls;
+    const score = scoreOf(c);
+    const alerts = alertsOf(c);
+    const photos = fieldPhotos(f, f.photoCount);
+    const open = f.status === F_PENDING || f.status === F_FIX;
+    const submitted = open || f.status === F_VALID || f.status === F_REJECT;
+    const mark = (v) => v
+      ? `<span class="crit__mark crit__mark--ok">✓</span>`
+      : `<span class="crit__mark crit__mark--ko">×</span>`;
+
+    return `<div class="page">
+      <nav class="breadcrumb" aria-label="Fil d'ariane">
+        <button data-action="go" data-page="validation">Validation des audits</button>
+        ${ic("chevron-right")}
+        <button data-action="go" data-page="validation">${esc(f.airportName)}</button>
+        ${ic("chevron-right")}
+        <b>${esc(f.store)}</b>
+      </nav>
+
+      <div class="page-head">
+        <div class="page-head__text">
+          <h1 class="page-title">Contrôle de l'audit ${esc(f.id)}</h1>
+          <p class="page-sub">${esc(f.airportName)} (${f.code}) · ${esc(f.terminal)} · ${esc(f.store)} · ${esc(f.retailer)}</p>
+        </div>
+        <div class="page-head__actions">
+          <button class="btn btn--sm" data-action="export" data-fmt="Rapport d'audit">${ic("file")}Exporter le rapport</button>
+          <button class="btn btn--sm" data-action="go" data-page="validation">${ic("chevron-left")}Retour à la file</button>
+        </div>
+      </div>
+
+      <div class="meta-strip meta-strip--6">
+        <div class="meta-cell">
+          <div class="meta-cell__label">Magasin</div>
+          <div class="meta-cell__value">${ic("store", "icon icon--sm")}${esc(f.store)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Aéroport</div>
+          <div class="meta-cell__value">${ic("plane", "icon icon--sm")}${esc(f.airportName)} · ${esc(f.terminal)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Date de visite</div>
+          <div class="meta-cell__value">${ic("calendar", "icon icon--sm")}${fmtDate(f.date, true)} – ${fmtTime(f.date)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Auditeur</div>
+          <div class="meta-cell__value"><span class="avatar avatar--sm">${initials(f.auditor)}</span>${esc(f.auditor)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Statut</div>
+          <div class="meta-cell__value">${fieldBadge(f.status)}</div>
+        </div>
+        <div class="meta-cell">
+          <div class="meta-cell__label">Score de conformité</div>
+          <div class="meta-cell__value">${scoreBadge(score)}</div>
+        </div>
+      </div>
+
+      <section class="panel">
+        <header class="panel__head panel__head--plain">
+          <div>
+            <div class="panel__title">Workflow de validation</div>
+            <div class="panel__sub">Étape en cours mise en évidence</div>
+          </div>
+          ${f.status === F_VALID ? `<span class="badge badge--low">${ic("check", "icon icon--sm")}Publié sur la plateforme client</span>` : ""}
+        </header>
+        <div class="panel__body panel__body--wf">${workflowSteps(f.status)}</div>
+      </section>
+
+      ${f.status === F_FIX ? `<div class="callout callout--warn mt-18">
+        <span class="callout__ico">${ic("alert")}</span>
+        <span class="callout__body"><b>Correction demandée à ${esc(f.auditor)}</b><span>« ${esc(f.reviewComment)} »</span></span>
+      </div>` : ""}
+      ${f.status === F_REJECT ? `<div class="callout callout--bad mt-18">
+        <span class="callout__ico">${ic("x")}</span>
+        <span class="callout__body"><b>Audit refusé</b><span>« ${esc(f.rejectReason)} »</span></span>
+      </div>` : ""}
+
+      <div class="grid grid--split mt-18">
+        ${panel("Synthèse de l'audit", `
+          <div class="score-hero">
+            <div>${ring(score, 132, 11)}</div>
+            <div class="score-hero__side">
+              <span class="score-hero__delta">${ic("scan")}${alertCount(c)} alerte${alertCount(c) > 1 ? "s" : ""} détectée${alertCount(c) > 1 ? "s" : ""}</span>
+              <p class="score-hero__cap">Score pondéré calculé sur les contrôles produits, testeurs et merchandising renseignés par l'auditeur.</p>
+              <div class="issue-tags">
+                ${alerts.length ? alerts.map((a) => badge(a.label, a.tone, true)).join("") : badge("Aucune anomalie", "low", true)}
+              </div>
+            </div>
+            <div class="score-hero__side">
+              <div class="dist">
+                <div class="dist__row"><i class="dist__swatch" style="--sw:var(--red)"></i>Ruptures <span class="pct">produits</span><b>${c.products.filter((p) => p.stockout).length}</b></div>
+                <div class="dist__row"><i class="dist__swatch" style="--sw:var(--blue)"></i>Testeurs conformes <span class="pct">sur 3</span><b>${Object.keys(TESTER_LABELS).filter((k) => c.testers[k]).length}</b></div>
+                <div class="dist__row"><i class="dist__swatch" style="--sw:var(--gold)"></i>Merchandising conforme <span class="pct">sur 4</span><b>${MERCH_KEYS.filter((k) => c.merch[k]).length}</b></div>
+                <div class="dist__row"><i class="dist__swatch" style="--sw:var(--green)"></i>Photos justificatives <span class="pct">jointes</span><b>${photos.length}</b></div>
+              </div>
+            </div>
+          </div>`, { sub: "Contrôles renseignés sur le terrain" })}
+
+        ${panel("Journal du workflow", `
+          <div class="timeline">
+            ${f.history.map((h, i) => `<div class="tl-item${i === f.history.length - 1 ? " is-current" : ""}">
+              <span class="tl-item__dot" style="--dot:${HIST_TONE[h.tone] || HIST_TONE.neutral}"><i></i></span>
+              <span class="tl-item__body">
+                <span class="tl-item__date">${esc(h.label)}</span>
+                <span class="tl-item__score">${esc(h.by)}</span>
+                <span class="tl-item__spark"></span>
+                <span class="tl-item__when">${esc(h.at)}</span>
+              </span>
+            </div>`).join("")}
+          </div>`, { sub: "Traçabilité complète de l'audit" })}
+      </div>
+
+      <section class="panel mt-18">
+        <header class="panel__head">
+          <div>
+            <div class="panel__title">Résultats des contrôles terrain</div>
+            <div class="panel__sub">Relevé transmis par ${esc(f.auditor)}</div>
+          </div>
+          <div class="panel__actions">
+            <span class="badge badge--neutral">${c.products.length + 7} contrôles</span>
+          </div>
+        </header>
+        <div class="panel__body panel__body--flush tbl-scroll">
+          <table class="tbl tbl--dense">
+            <thead><tr><th>Contrôle</th><th>Bloc</th><th>Résultat</th><th>Observation</th></tr></thead>
+            <tbody>
+              ${c.products.map((p) => `<tr>
+                <td class="cell-strong">${esc(p.label)}<span class="cell-sub">${esc(p.cat)}</span></td>
+                <td><span class="badge badge--neutral badge--sm">Disponibilité</span></td>
+                <td class="nowrap">${mark(p.available && !p.stockout)}</td>
+                <td>${p.stockout ? `<span class="cell-ko">Rupture de stock constatée en linéaire</span>` : p.available ? "Produit disponible et facé" : `<span class="cell-ko">Produit non présent au moment de la visite</span>`}</td>
+              </tr>`).join("")}
+              ${Object.keys(TESTER_LABELS).map((k) => `<tr>
+                <td class="cell-strong">${esc(TESTER_LABELS[k])}</td>
+                <td><span class="badge badge--neutral badge--sm">Testeurs</span></td>
+                <td class="nowrap">${mark(c.testers[k])}</td>
+                <td>${c.testers[k] ? "Conforme" : `<span class="cell-ko">${k === "present" ? "Testeur absent du linéaire" : k === "working" ? "Vaporisateur hors service" : "Testeur sale ou non étiqueté"}</span>`}</td>
+              </tr>`).join("")}
+              ${MERCH_KEYS.map((k) => `<tr>
+                <td class="cell-strong">${esc(MERCH_LABELS[k])}</td>
+                <td><span class="badge badge--neutral badge--sm">Merchandising</span></td>
+                <td class="nowrap">${mark(c.merch[k])}</td>
+                <td>${c.merch[k] ? "Conforme au guideline" : `<span class="cell-ko">${k === "planogram" ? "Implantation modifiée localement" : k === "plv" ? "PLV de la campagne absente" : k === "facing" ? "Facing insuffisant" : "Prix non affiché ou illisible"}</span>`}</td>
+              </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="panel__foot">
+          <div class="comment-box">
+            <div class="comment-box__head">
+              <span class="avatar avatar--sm">${initials(f.auditor)}</span>
+              <b>${esc(f.auditor)}</b>
+              <span>${fmtDate(f.date)} – ${fmtTime(f.date)}</span>
+            </div>
+            <p>${f.comment ? "« " + esc(f.comment) + " »" : "Aucun commentaire renseigné par l'auditeur."}</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel mt-18">
+        <header class="panel__head">
+          <div>
+            <div class="panel__title">Photographies justificatives (${photos.length})</div>
+            <div class="panel__sub">Cliquez sur une photo pour l'agrandir</div>
+          </div>
+          <div class="panel__actions">
+            <button class="btn btn--sm" data-action="export" data-fmt="ZIP photos">${ic("download")}Télécharger l'archive</button>
+          </div>
+        </header>
+        ${photos.length ? `<div class="gallery">
+          ${photos.map((p) => `<button type="button" class="shot" data-action="lightbox-field" data-idx="${p.idx}">
+            <span class="shot__img">
+              <span class="shot__idx">${String(p.idx + 1).padStart(2, "0")}</span>
+              ${sceneSvg(p.seed, { gapRow: p.idx % 3 === 0 ? 1 : null, alt: p.cap })}
+              <span class="shot__zoom">${ic("zoom", "icon icon--lg")}</span>
+            </span>
+            <span class="shot__cap"><b>${esc(p.cap)}</b><span>${esc(p.time)} · ${esc(f.terminal)}</span></span>
+          </button>`).join("")}
+        </div>` : `<div class="empty">
+          <span class="empty__ico">${ic("image", "icon icon--lg")}</span>
+          <b>Aucune photographie jointe</b>
+          <span>L'auditeur n'a pas encore transmis de preuve photographique pour cette visite.</span>
+        </div>`}
+      </section>
+
+      <section class="panel mt-18 review-actions">
+        <header class="panel__head">
+          <div>
+            <div class="panel__title">Décision VISIT FOR YOU</div>
+            <div class="panel__sub">${open ? "Contrôlez les résultats puis rendez votre décision" : submitted ? "Décision déjà rendue sur cet audit" : "En attente de soumission par l'auditeur"}</div>
+          </div>
+        </header>
+        <div class="panel__body review-actions__row">
+          ${open ? `
+            <button class="btn btn--primary" data-action="val-approve" data-id="${f.id}">${ic("check")}Valider l'audit</button>
+            <button class="btn btn--gold" data-action="val-fix" data-id="${f.id}">${ic("refresh")}Demander une correction</button>
+            <button class="btn btn--danger" data-action="val-reject" data-id="${f.id}">${ic("x")}Refuser</button>
+            <span class="review-actions__note">${ic("info", "icon icon--sm")}Un audit validé est publié immédiatement sur la plateforme du client.</span>
+          ` : submitted ? `
+            <span class="review-actions__done">${fieldBadge(f.status)}${f.status === F_VALID ? "Audit publié sur la plateforme client." : "Audit refusé, non publié."}</span>
+            <button class="btn btn--sm" data-action="reopen" data-id="${f.id}">${ic("history")}Rouvrir le contrôle</button>
+          ` : `
+            <span class="review-actions__done">${fieldBadge(f.status)}Audit non encore soumis par l'auditeur — aucune décision possible.</span>
+            <button class="btn btn--sm" data-action="open-mission" data-id="${f.id}">${ic("clipboard")}Ouvrir dans l'espace auditeur</button>
+          `}
+        </div>
+      </section>
+    </div>`;
+  }
+
+  /* ======================================================================
      13. Rendu & routage
      ====================================================================== */
 
@@ -1810,36 +2846,52 @@
     network: pageNetwork,
     audits: pageAudits,
     "audit-detail": pageAuditDetail,
+    auditor: pageAuditor,
+    "auditor-form": pageAuditorForm,
+    validation: pageValidation,
+    review: pageReview,
     media: pageMedia,
     imports: pageImports,
     settings: pageSettings
   };
 
+  const NAV_ALIAS = {
+    "audit-detail": "audits",
+    "auditor-form": "auditor",
+    review: "validation"
+  };
+
   function renderNav() {
     const navEl = $("#nav");
-    const activeId = state.page === "audit-detail" ? "audits" : state.page;
-    navEl.innerHTML =
-      `<div class="nav-label">Pilotage</div>` +
-      NAV.slice(0, 3).map((n) => navItem(n, activeId)).join("") +
-      `<div class="nav-label">Données</div>` +
-      NAV.slice(3).map((n) => navItem(n, activeId)).join("");
+    const activeId = NAV_ALIAS[state.page] || state.page;
+    navEl.innerHTML = NAV_GROUPS.map((g) =>
+      `<div class="nav-label">${esc(g.label)}</div>` +
+      g.items.map((n) => navItem(n, activeId)).join("")
+    ).join("");
   }
 
   function navItem(n, activeId) {
+    const badge = n.badge === "pending" ? String(pendingCount()) : n.badge;
     return `<button type="button" class="nav-item${n.id === activeId ? " is-active" : ""}" data-action="go" data-page="${n.id}">
       ${ic(n.icon, "icon icon--lg")}
       <span class="nav-item__label">${esc(n.label)}</span>
-      ${n.badge ? `<span class="nav-item__badge">${esc(n.badge)}</span>` : ""}
+      ${badge ? `<span class="nav-item__badge">${esc(badge)}</span>` : ""}
     </button>`;
   }
+
+  let lastRendered = null;
 
   function render() {
     renderNav();
     const canvas = $("#canvas");
+    const samePage = lastRendered === state.page;
+    const y = samePage ? window.scrollY : 0;
     canvas.innerHTML = (PAGES[state.page] || pageDashboard)();
-    window.scrollTo(0, 0);
+    lastRendered = state.page;
+    window.scrollTo(0, y);
     bindCharts();
     bindDropzone();
+    bindFormZone();
   }
 
   function go(page) {
@@ -1975,6 +3027,17 @@
     AUDITS.slice(0, 60).forEach((a) => {
       if (`${a.store} ${a.id} ${a.product.label}`.toLowerCase().includes(term)) {
         results.push({ t: "Audit", b: `${a.id} — ${a.store}`, s: `${a.airport.name} · ${fmtDate(a.date)}`, icon: "clipboard", act: `data-action="open-audit" data-id="${a.id}"` });
+      }
+    });
+    FIELD_AUDITS.forEach((f) => {
+      if (`${f.id} ${f.store} ${f.airportName} ${f.auditor}`.toLowerCase().includes(term)) {
+        results.push({
+          t: "Audit terrain", b: `${f.id} — ${f.store}`, s: `${f.airportName} · ${f.auditor} · ${f.status}`,
+          icon: "users",
+          act: f.status === F_TODO || f.status === F_DRAFT
+            ? `data-action="open-mission" data-id="${f.id}"`
+            : `data-action="open-review" data-id="${f.id}"`
+        });
       }
     });
     RETAILERS.forEach((r) => {
@@ -2119,6 +3182,312 @@
       const ext = name ? name.split(".").pop().toUpperCase() : "CSV";
       simulateUpload(["CSV", "XLSX", "ZIP"].includes(ext) ? ext : "CSV", name);
     });
+  }
+
+  /* ---- Modale de confirmation (workflow VISIT FOR YOU) ---- */
+
+  function closeModal() {
+    const m = $("#modal");
+    if (m) m.remove();
+  }
+
+  function openModal(o) {
+    closeModal();
+    const el = document.createElement("div");
+    el.className = "modal";
+    el.id = "modal";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.innerHTML = `<div class="modal__box">
+      <header class="modal__head">
+        <span class="modal__ico modal__ico--${o.tone || "info"}">${ic(o.icon || "info")}</span>
+        <span class="modal__title">
+          <b>${esc(o.title)}</b>
+          ${o.sub ? `<span>${esc(o.sub)}</span>` : ""}
+        </span>
+        <button class="modal__x" type="button" data-modal-close aria-label="Fermer">${ic("x", "icon icon--sm")}</button>
+      </header>
+      <div class="modal__body">${o.body || ""}</div>
+      <footer class="modal__foot">
+        <button class="btn btn--sm" type="button" data-modal-close>${esc(o.cancelLabel || "Annuler")}</button>
+        <button class="btn btn--sm ${o.tone === "bad" ? "btn--danger" : o.tone === "warn" ? "btn--gold" : "btn--primary"}" type="button" id="modalOk">${esc(o.okLabel || "Confirmer")}</button>
+      </footer>
+    </div>`;
+    document.body.appendChild(el);
+
+    el.addEventListener("click", (e) => {
+      if (e.target === el || e.target.closest("[data-modal-close]")) {
+        e.stopPropagation();
+        closeModal();
+      }
+    });
+    el.querySelector("#modalOk").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ta = el.querySelector("#modalText");
+      const value = ta ? ta.value.trim() : "";
+      if (ta && o.require && !value) {
+        ta.classList.add("is-invalid");
+        ta.focus();
+        return;
+      }
+      closeModal();
+      if (o.onOk) o.onOk(value);
+    });
+    const ta = el.querySelector("#modalText");
+    if (ta) ta.focus();
+  }
+
+  /* ---- Espace auditeur : formulaire ---- */
+
+  function openForm(id) {
+    const fa = fieldById(id);
+    if (!fa) return;
+    state.fieldId = fa.id;
+    state.form = {
+      id: fa.id,
+      region: fa.region,
+      country: fa.country,
+      retailer: fa.retailer,
+      code: fa.code,
+      airportName: fa.airportName,
+      terminal: fa.terminal,
+      store: fa.store,
+      date: new Date(fa.date.getTime()),
+      auditor: fa.auditor,
+      status: fa.status,
+      controls: cloneControls(fa.controls),
+      comment: fa.comment,
+      photos: fieldPhotos(fa, fa.photoCount)
+    };
+    go("auditor-form");
+  }
+
+  /** Ouvre la première mission à réaliser de l'auditeur, ou en crée une nouvelle. */
+  function newAudit() {
+    const todo = FIELD_AUDITS.find((f) => f.auditor === CURRENT_AUDITOR && f.status === F_TODO);
+    if (todo) {
+      openForm(todo.id);
+      return;
+    }
+    const site = FIELD_SITES[0];
+    const fa = {
+      id: "VFY-" + (2040 + FIELD_AUDITS.length),
+      date: new Date(2026, 8, 2, 10, 15),
+      region: site.region,
+      country: site.country,
+      retailer: site.retailer,
+      code: site.code,
+      airportName: site.airport,
+      terminal: site.terminals[0],
+      store: "Nouvelle boutique",
+      auditor: CURRENT_AUDITOR,
+      status: F_TODO,
+      controls: defaultControls(),
+      comment: "",
+      photoCount: 0,
+      reviewComment: "",
+      rejectReason: "",
+      history: [{ label: "Audit créé", by: CURRENT_AUDITOR, at: `${fmtDate(new Date(2026, 8, 2))} – 10:15`, tone: "neutral" }]
+    };
+    FIELD_AUDITS.unshift(fa);
+    openForm(fa.id);
+  }
+
+  function applyForm(fa) {
+    const f = state.form;
+    const site = FIELD_SITES.find((s) => s.code === f.code) || FIELD_SITES[0];
+    fa.region = f.region;
+    fa.country = f.country;
+    fa.retailer = f.retailer;
+    fa.code = f.code;
+    fa.airportName = site.airport;
+    fa.terminal = f.terminal;
+    fa.store = f.store;
+    fa.date = f.date;
+    fa.auditor = f.auditor;
+    fa.controls = cloneControls(f.controls);
+    fa.comment = f.comment;
+    fa.photoCount = f.photos.length;
+  }
+
+  function saveDraft() {
+    const fa = fieldById(state.form.id);
+    if (!fa) return;
+    applyForm(fa);
+    if (fa.status === F_TODO || fa.status === F_FIX) fa.status = F_DRAFT;
+    state.form.status = fa.status;
+    fa.history.push({ label: "Brouillon enregistré", by: fa.auditor, at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "neutral" });
+    toast("Brouillon enregistré", `${fa.store} — vous pourrez reprendre la saisie plus tard.`, "info");
+    render();
+  }
+
+  function submitAudit() {
+    const fa = fieldById(state.form.id);
+    if (!fa) return;
+    if (!state.form.photos.length) {
+      toast("Photographies manquantes", "Ajoutez au moins une photo avant de soumettre l'audit.", "warn");
+      return;
+    }
+    applyForm(fa);
+    fa.status = F_PENDING;
+    fa.reviewComment = "";
+    fa.history.push({ label: "Audit soumis à VISIT FOR YOU", by: fa.auditor, at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "info" });
+    toast("Audit soumis", `${fa.store} — en attente de validation par VISIT FOR YOU.`, "ok");
+    go("auditor");
+  }
+
+  /* ---- Workflow VISIT FOR YOU ---- */
+
+  function approveAudit(id) {
+    const fa = fieldById(id);
+    if (!fa) return;
+    openModal({
+      title: "Valider l'audit",
+      sub: `${fa.store} · ${fa.airportName} · ${fa.auditor}`,
+      icon: "check",
+      okLabel: "Valider et publier",
+      body: `<p class="modal__text">L'audit <b>${esc(fa.id)}</b> sera publié sur la plateforme du client et alimentera immédiatement les tableaux de bord.</p>
+        <div class="modal__facts">
+          <span><b>${scoreOf(fa.controls)} %</b>score de conformité</span>
+          <span><b>${alertCount(fa.controls)}</b>alertes</span>
+          <span><b>${fa.photoCount}</b>photos</span>
+        </div>`,
+      onOk() {
+        fa.status = F_VALID;
+        fa.publishedAt = Date.now();
+        fa.history.push({ label: "Audit validé et publié sur la plateforme client", by: "VISIT FOR YOU", at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "ok" });
+        toast("Audit validé et publié sur la plateforme client", `${fa.store} — visible par le client.`, "ok");
+        render();
+      }
+    });
+  }
+
+  function fixAudit(id) {
+    const fa = fieldById(id);
+    if (!fa) return;
+    openModal({
+      title: "Demander une correction",
+      sub: `${fa.store} · ${fa.auditor}`,
+      icon: "refresh",
+      tone: "warn",
+      okLabel: "Envoyer la demande",
+      require: true,
+      body: `<label class="field__label" for="modalText">Commentaire pour l'auditeur</label>
+        <textarea class="txa" id="modalText" rows="4"
+          placeholder="Merci de compléter la photographie du linéaire principal.">Merci de compléter la photographie du linéaire principal.</textarea>
+        <p class="modal__hint">${ic("info", "icon icon--sm")}L'auditeur recevra la demande dans son espace et pourra soumettre à nouveau l'audit.</p>`,
+      onOk(text) {
+        fa.status = F_FIX;
+        fa.reviewComment = text;
+        fa.history.push({ label: "Correction demandée à l'auditeur", by: "VISIT FOR YOU", at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "warn" });
+        toast("Correction demandée", `${fa.auditor} a été notifié — audit renvoyé pour complément.`, "info");
+        render();
+      }
+    });
+  }
+
+  function rejectAudit(id) {
+    const fa = fieldById(id);
+    if (!fa) return;
+    openModal({
+      title: "Refuser l'audit",
+      sub: `${fa.store} · ${fa.auditor}`,
+      icon: "alert",
+      tone: "bad",
+      okLabel: "Refuser l'audit",
+      body: `<p class="modal__text">L'audit <b>${esc(fa.id)}</b> ne sera pas publié sur la plateforme du client. Cette décision est visible par l'auditeur.</p>
+        <label class="field__label" for="modalText">Motif du refus (facultatif)</label>
+        <textarea class="txa" id="modalText" rows="3" placeholder="Photographies illisibles, contrôles non renseignés…"></textarea>`,
+      onOk(text) {
+        fa.status = F_REJECT;
+        fa.rejectReason = text || "Audit non exploitable en l'état.";
+        fa.history.push({ label: "Audit refusé", by: "VISIT FOR YOU", at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "bad" });
+        toast("Audit refusé", `${fa.store} — l'auditeur a été notifié.`, "warn");
+        render();
+      }
+    });
+  }
+
+  /* ---- Photographies simulées ---- */
+
+  function addPhotos(n) {
+    const f = state.form;
+    if (!f) return;
+    const start = f.photos.length;
+    const base = parseInt(String(f.id).replace(/\D/g, ""), 10) || 1;
+    for (let i = 0; i < n; i++) {
+      const idx = start + i;
+      f.photos.push({
+        cap: FIELD_PHOTO_CAPS[idx % FIELD_PHOTO_CAPS.length],
+        time: `${String(9 + Math.floor(idx / 3)).padStart(2, "0")}:${String(12 + idx * 3).padStart(2, "0")}`,
+        loc: `${f.airportName} · ${f.terminal}`,
+        seed: base * 29 + idx * 7,
+        idx
+      });
+    }
+    const zone = $("#photoZone");
+    if (zone) {
+      zone.classList.add("is-uploaded");
+      setTimeout(() => zone.classList.remove("is-uploaded"), 600);
+    }
+    toast(`${n} photo${n > 1 ? "s" : ""} ajoutée${n > 1 ? "s" : ""}`, `${f.photos.length} photo${f.photos.length > 1 ? "s" : ""} jointe${f.photos.length > 1 ? "s" : ""} à l'audit.`, "ok");
+    render();
+  }
+
+  function bindFormZone() {
+    const zone = $("#photoZone");
+    if (!zone) return;
+    ["dragenter", "dragover"].forEach((ev) =>
+      zone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        zone.classList.add("is-over");
+      })
+    );
+    ["dragleave", "drop"].forEach((ev) =>
+      zone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        zone.classList.remove("is-over");
+      })
+    );
+    zone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      addPhotos(files && files.length ? Math.min(files.length, 6) : 3);
+    });
+
+    const ta = $("#formComment");
+    if (ta) {
+      ta.addEventListener("input", (e) => {
+        state.form.comment = e.target.value;
+      });
+    }
+
+    $$("[data-form]", $("#canvas")).forEach((el) => {
+      if (el.tagName === "TEXTAREA") return;
+      el.addEventListener("change", (e) => {
+        const key = el.dataset.form;
+        const v = e.target.value;
+        if (key === "date") {
+          const parts = v.split("-").map(Number);
+          if (parts.length === 3) state.form.date = new Date(parts[0], parts[1] - 1, parts[2], 10, 30);
+        } else if (key === "code") {
+          const site = FIELD_SITES.find((s) => s.code === v) || FIELD_SITES[0];
+          state.form.code = site.code;
+          state.form.airportName = site.airport;
+          state.form.terminal = site.terminals[0];
+          state.form.country = site.country;
+          state.form.region = site.region;
+          state.form.retailer = site.retailer;
+        } else {
+          state.form[key] = v;
+        }
+        render();
+      });
+    });
+  }
+
+  function repaintSummary() {
+    const box = $("#formSummary");
+    if (box) box.innerHTML = formSummaryBody();
   }
 
   /* ======================================================================
@@ -2289,6 +3658,104 @@
         break;
       }
 
+      case "open-mission": {
+        e.stopPropagation();
+        closeDropdowns();
+        openForm(act.dataset.id);
+        break;
+      }
+
+      case "new-audit":
+        closeDropdowns();
+        newAudit();
+        break;
+
+      case "open-review": {
+        e.stopPropagation();
+        closeDropdowns();
+        state.fieldId = act.dataset.id;
+        go("review");
+        break;
+      }
+
+      case "val-tab":
+        state.valTab = act.dataset.tab;
+        render();
+        break;
+
+      case "seg": {
+        e.stopPropagation();
+        const on = act.dataset.v === "1";
+        setControlPath(state.form.controls, act.dataset.path, on);
+        const group = act.closest(".seg");
+        if (group) $$(".seg__opt", group).forEach((b) => b.classList.toggle("is-on", b === act));
+        repaintSummary();
+        break;
+      }
+
+      case "add-photos":
+        e.stopPropagation();
+        addPhotos(parseInt(act.dataset.n, 10) || 1);
+        break;
+
+      case "del-photo": {
+        e.stopPropagation();
+        state.form.photos.splice(parseInt(act.dataset.idx, 10), 1);
+        state.form.photos.forEach((p, i) => (p.idx = i));
+        render();
+        break;
+      }
+
+      case "clear-photos":
+        state.form.photos = [];
+        toast("Photos retirées", "Ajoutez de nouvelles photographies avant de soumettre.", "info");
+        render();
+        break;
+
+      case "save-draft":
+        saveDraft();
+        break;
+
+      case "submit-audit":
+        submitAudit();
+        break;
+
+      case "val-approve":
+        approveAudit(act.dataset.id);
+        break;
+
+      case "val-fix":
+        fixAudit(act.dataset.id);
+        break;
+
+      case "val-reject":
+        rejectAudit(act.dataset.id);
+        break;
+
+      case "reopen": {
+        const fa = fieldById(act.dataset.id);
+        if (fa) {
+          fa.status = F_PENDING;
+          fa.history.push({ label: "Contrôle rouvert", by: "VISIT FOR YOU", at: `${fmtDate(new Date(2026, 8, 2))} – ${fmtTime(new Date())}`, tone: "info" });
+          toast("Contrôle rouvert", `${fa.store} — l'audit revient dans la file de validation.`, "info");
+          render();
+        }
+        break;
+      }
+
+      case "lightbox-field": {
+        e.stopPropagation();
+        const fa = fieldById(state.fieldId);
+        if (fa) openLightbox(fieldPhotos(fa, fa.photoCount), parseInt(act.dataset.idx, 10));
+        break;
+      }
+
+      case "lightbox-form": {
+        e.stopPropagation();
+        openLightbox(state.form.photos, parseInt(act.dataset.idx, 10));
+        break;
+      }
+
       case "star": {
         act.classList.toggle("btn--gold");
         toast("Audit suivi", "Cet audit apparaîtra dans vos favoris.", "ok");
@@ -2400,6 +3867,10 @@
 
   /* ---- Clavier ---- */
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#modal")) {
+      closeModal();
+      return;
+    }
     if (state.lightbox.open) {
       if (e.key === "Escape") closeLightbox();
       if (e.key === "ArrowLeft") moveLightbox(-1);

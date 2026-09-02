@@ -19,9 +19,18 @@ toutes les données sont simulées en mémoire.
 | Réseau | Navigation Région → Pays → Aéroport → Magasin |
 | Audits | Filtrage avancé sur 128 audits, vues enregistrées, tri, pagination, export |
 | Détail d'audit | Score global, critères par catégorie, photos justificatives, historique des visites |
+| Espace auditeur | Missions terrain de l'auditeur, KPI de suivi, formulaire d'audit (informations générales, disponibilité produit, testeurs, merchandising, commentaires, photographies), score de conformité calculé, brouillon et soumission |
+| Validation des audits | File de contrôle VISIT FOR YOU, fiche d'audit détaillée, workflow Brouillon → Soumis → Validation → Publié, validation, demande de correction, refus |
 | Médias | Galerie des preuves photographiques |
 | Import & Exports | Dépôt de fichiers simulé, erreurs de validation, historique, modèles |
 | Paramètres | Utilisateurs et rôles, référentiel, notifications, sécurité |
+
+## Workflow de validation
+
+Un auditeur complète sa visite dans l'espace auditeur puis soumet l'audit. Celui-ci
+arrive dans la file de validation VISIT FOR YOU, qui peut le valider, demander une
+correction ou le refuser. Un audit validé est publié sur la plateforme client et
+apparaît dans le tableau de bord. L'état vit uniquement pendant la session.
 
 ## Lancement en local
 
